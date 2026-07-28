@@ -340,13 +340,39 @@ public final class TerminalView extends View {
 
         return new BaseInputConnection(this, true) {
 
+            /**
+             * The composing text that has already been sent to the terminal but not yet
+             * committed by the IME. It is tracked so that it can be erased (with
+             * backspaces) when the IME updates or finishes composing.
+             */
+            private CharSequence mComposingText = null;
+
+            @Override
+            public boolean setComposingText(CharSequence text, int newCursorPosition) {
+                if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) {
+                    mClient.logInfo(LOG_TAG, "IME: setComposingText(\"" + text + "\", " + newCursorPosition + ")");
+                }
+                super.setComposingText(text, newCursorPosition);
+                // We track composing text ourselves and send it to the terminal directly so that
+                // the user can see what is being composed (e.g. CJK input methods). The
+                // BaseInputConnection editable is only kept around to satisfy the IME, so discard
+                // its contents to avoid sending the composing text twice on commit.
+                getEditable().clear();
+                if (mEmulator == null) return true;
+                sendComposingText(text, true);
+                return true;
+            }
+
             @Override
             public boolean finishComposingText() {
                 if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) mClient.logInfo(LOG_TAG, "IME: finishComposingText()");
                 super.finishComposingText();
-
-                sendTextToTerminal(getEditable());
                 getEditable().clear();
+                // If composing is finished without a commit (e.g. the IME is switched or focus is
+                // lost) erase the composing text that was already sent to the terminal so it does
+                // not linger on the screen.
+                if (mEmulator != null) eraseComposingText();
+                mComposingText = null;
                 return true;
             }
 
@@ -356,13 +382,57 @@ public final class TerminalView extends View {
                     mClient.logInfo(LOG_TAG, "IME: commitText(\"" + text + "\", " + newCursorPosition + ")");
                 }
                 super.commitText(text, newCursorPosition);
-
+                getEditable().clear();
                 if (mEmulator == null) return true;
-
-                Editable content = getEditable();
-                sendTextToTerminal(content);
-                content.clear();
+                sendComposingText(text, false);
                 return true;
+            }
+
+            /**
+             * Replace the composing text previously sent to the terminal with {@code newText}.
+             *
+             * The previous composing text is erased by sending backspace key events and the new
+             * text is then written to the terminal. If the old and new text share a common prefix
+             * (i.e. one is a prefix of the other, as is typical while composing a single
+             * character), only the trailing difference is erased/added to minimize the data sent
+             * and avoid flicker. This mirrors the approach used by termux-x11's LorieView.
+             *
+             * @param newText the new composing/committed text to send to the terminal.
+             * @param composing {@code true} if this is a composing update (keep tracking it),
+             *                  {@code false} on commit (stop tracking).
+             */
+            void sendComposingText(CharSequence newText, boolean composing) {
+                stopTextSelectionMode();
+                String oldText = mComposingText != null ? mComposingText.toString() : "";
+                String newStr = newText != null ? newText.toString() : "";
+                int oldLen = oldText.length();
+                int newLen = newStr.length();
+
+                if (oldLen > 0 && newLen > 0 && (oldText.startsWith(newStr) || newStr.startsWith(oldText))) {
+                    // One is a prefix of the other: only erase the trailing old characters and add
+                    // the trailing new characters.
+                    int backspaces = oldLen - newLen;
+                    for (int i = 0; i < backspaces; i++)
+                        sendKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL));
+                    if (newLen > oldLen)
+                        sendTextToTerminal(newStr.substring(oldLen));
+                } else {
+                    // No common prefix: erase all the old composing text and write the new text.
+                    for (int i = 0; i < oldLen; i++)
+                        sendKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL));
+                    if (newLen > 0)
+                        sendTextToTerminal(newStr);
+                }
+
+                mComposingText = composing ? newText : null;
+            }
+
+            /** Erase the composing text that was already sent to the terminal. */
+            void eraseComposingText() {
+                if (mComposingText == null) return;
+                int len = mComposingText.length();
+                for (int i = 0; i < len; i++)
+                    sendKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL));
             }
 
             @Override
