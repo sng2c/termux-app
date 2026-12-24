@@ -311,6 +311,9 @@ public final class TerminalView extends View {
     public boolean attachSession(TerminalSession session) {
         if (session == mTermSession) return false;
 
+        // Commit in-progress IME composing text to the session it was typed in before switching.
+        finalizeComposingIfActive();
+
         mTermSession = session;
         mEmulator = null;
         mCombiningAccent = 0;
@@ -634,6 +637,9 @@ public final class TerminalView extends View {
                 mMouseScrollStartY = y;
             }
         }
+        // A click may move the cursor or focus in the running program, so commit in-progress IME
+        // composing text first, otherwise it would follow the cursor to the new position.
+        if (pressed && button == TerminalEmulator.MOUSE_LEFT_BUTTON) finalizeComposingIfActive();
         mEmulator.sendMouseEvent(button, x, y, pressed);
     }
 
@@ -689,7 +695,11 @@ public final class TerminalView extends View {
                     ClipData.Item clipItem = clipData.getItemAt(0);
                     if (clipItem != null) {
                         CharSequence text = clipItem.coerceToText(getContext());
-                        if (!TextUtils.isEmpty(text)) mEmulator.paste(text.toString());
+                        if (!TextUtils.isEmpty(text)) {
+                            // Commit in-progress IME composing text before the pasted text.
+                            finalizeComposingIfActive();
+                            mEmulator.paste(text.toString());
+                        }
                     }
                 }
             } else if (mEmulator.isMouseTrackingActive()) { // BUTTON_PRIMARY.
